@@ -1,122 +1,98 @@
 import streamlit as st
 import pandas as pd
-import io
 
-st.set_page_config(page_title="EMI Collection & Bounce Risk Prioritizer", page_icon="📊", layout="wide")
+st.set_page_config(page_title="Retail Loan Origination & FOIR Engine", page_icon="🏛️", layout="wide")
 
-st.title("📊 EMI Collection & Bounce Risk Prioritizer")
-st.caption("Retail Lending Portfolio Risk Scoring • Visual Bucket Analytics • Bilingual Collection Engine")
+st.title("🏛️ Retail Loan Origination & FOIR Offer Engine")
+st.caption("Instant Pre-Sanction Eligibility • Deterministic FOIR & EMI Schedule • Bureau Policy Guardrails")
 
-sample_data = """Loan_ID,Borrower_Name,City,Product_Type,EMI_Amount,DPD,Past_Bounces,Auto_Debit_Status
-LN-1042,Ramesh Sharma,Jaipur,Two-Wheeler Loan,4200,32,2,NACH Failed
-LN-1089,Priya Verma,Kota,Consumer Durable EMI,2850,5,0,Active
-LN-1104,Vikram Rathore,Jodhpur,Personal Loan,14500,48,3,Mandate Revoked
-LN-1127,Sunita Meena,Jaipur,Home Appliance EMI,1900,12,1,NACH Failed
-LN-1156,Ankit Gupta,Udaipur,Personal Loan,18200,65,4,NACH Failed
-LN-1190,Deepak Joshi,Ajmer,Two-Wheeler Loan,3600,2,0,Active
-LN-1205,Kavita Nair,Jaipur,Consumer Durable EMI,5100,21,1,Active
-LN-1231,Suresh Yadav,Alwar,Business Micro-Loan,9800,38,2,NACH Failed"""
+# Sidebar / Input Form
+st.subheader("1️⃣ Applicant & Loan Request Details")
+col1, col2, col3 = st.columns(3)
 
-col_a, col_b = st.columns([1, 2])
-with col_a:
-    use_demo = st.button("⚡ Load Sample Portfolio (1-Click Demo)", type="primary")
-    st.download_button("📥 Download Sample CSV", sample_data, "overdue_portfolio.csv", "text/csv")
-with col_b:
-    uploaded_file = st.file_uploader("Or Upload Overdue Loan Portfolio (CSV)", type=["csv"])
+with col1:
+    applicant_name = st.text_input("Applicant Name", "Aarav Sharma")
+    loan_type = st.selectbox("Loan Product", ["Personal Loan", "Consumer Durable EMI", "Two-Wheeler Loan", "Home / LAP Loan"])
+    cibil_score = st.slider("CIBIL / Bureau Score", min_value=550, max_value=900, value=745)
 
-df = None
-if uploaded_file is not None:
-    df = pd.read_csv(uploaded_file)
-elif use_demo or "demo_loaded" in st.session_state:
-    st.session_state["demo_loaded"] = True
-    df = pd.read_csv(io.StringIO(sample_data))
+with col2:
+    net_monthly_income = st.number_input("Net Monthly Income (₹)", min_value=10000, max_value=1000000, value=65000, step=5000)
+    existing_emis = st.number_input("Existing Monthly EMIs (₹)", min_value=0, max_value=500000, value=12000, step=1000)
+    employment_type = st.selectbox("Employment Profile", ["Salaried (MNC / Govt)", "Salaried (Private / MSME)", "Self-Employed / Business"])
 
-if df is not None:
-    def evaluate_risk(row):
-        score = 0
-        if row["DPD"] > 30:
-            score += 50
-        elif row["DPD"] >= 10:
-            score += 30
-        else:
-            score += 10
+with col3:
+    requested_amount = st.number_input("Requested Loan Amount (₹)", min_value=10000, max_value=10000000, value=500000, step=25000)
+    tenure_months = st.selectbox("Requested Tenure (Months)", [12, 24, 36, 48, 60, 84, 120], index=2)
+    annual_roi = st.number_input("Interest Rate (% p.a.)", min_value=7.0, max_value=36.0, value=13.5, step=0.5)
 
-        score += min(row["Past_Bounces"] * 12, 36)
+# Deterministic Origination Policy Engine
+def calculate_emi(principal, annual_rate, months):
+    if principal <= 0:
+        return 0.0
+    r = (annual_rate / 12) / 100
+    return principal * r * ((1 + r) * months) / (((1 + r) * months) - 1)
 
-        if row["EMI_Amount"] >= 10000:
-            score += 15
-        if str(row["Auto_Debit_Status"]).lower() != "active":
-            score += 10
+def max_loan_from_emi(allowed_emi, annual_rate, months):
+    if allowed_emi <= 0:
+        return 0.0
+    r = (annual_rate / 12) / 100
+    return allowed_emi * (((1 + r) * months) - 1) / (r * ((1 + r) * months))
 
-        score = min(score, 100)
+# Policy FOIR Cap based on CIBIL & Income
+if cibil_score >= 750 and net_monthly_income >= 50000:
+    max_foir_cap = 0.60  # 60% FOIR allowed for prime borrowers
+elif cibil_score >= 680:
+    max_foir_cap = 0.50  # 50% FOIR standard cap
+else:
+    max_foir_cap = 0.40  # 40% conservative cap
 
-        if score >= 70:
-            tier = "🔴 High Risk (Field / Legal)"
-            action = "Assign Field Agent Visit + Final Demand Notice"
-        elif score >= 40:
-            tier = "🟡 Medium Risk (Tele-Calling)"
-            action = "Priority Tele-Calling + Send UPI Payment Link"
-        else:
-            tier = "🟢 Low Risk (Digital Nudge)"
-            action = "Automated WhatsApp / SMS Soft Reminder"
+proposed_emi = calculate_emi(requested_amount, annual_roi, tenure_months)
+total_post_loan_emi = existing_emis + proposed_emi
+actual_foir = (total_post_loan_emi / net_monthly_income) * 100
 
-        return pd.Series([score, tier, action])
+max_total_emi_allowed = net_monthly_income * max_foir_cap
+available_emi_capacity = max(max_total_emi_allowed - existing_emis, 0)
+max_eligible_loan = max_loan_from_emi(available_emi_capacity, annual_roi, tenure_months)
 
-    df[["Risk_Score", "Priority_Bucket", "Recommended_Action"]] = df.apply(evaluate_risk, axis=1)
-    df = df.sort_values(by=["Risk_Score", "EMI_Amount"], ascending=False)
+st.divider()
+st.subheader("2️⃣ Pre-Sanction Underwriting & FOIR Scorecard")
 
-    st.divider()
+m1, m2, m3, m4 = st.columns(4)
+m1.metric("Proposed New EMI", f"₹{proposed_emi:,.0f}/mo")
+m2.metric("Post-Loan FOIR", f"{actual_foir:.1f}%", delta=f"Policy Cap: {max_foir_cap*100:.0f}%", delta_color="inverse")
+m3.metric("Max Eligible Loan", f"₹{max_eligible_loan:,.0f}")
+m4.metric("CIBIL Policy Tier", "Prime (≥750)" if cibil_score >= 750 else ("Standard (680-749)" if cibil_score >= 680 else "Sub-Prime (<680)"))
 
-    # Portfolio KPI Summary
-    total_at_risk = df["EMI_Amount"].sum()
-    high_risk_df = df[df["Risk_Score"] >= 70]
-    med_risk_df = df[(df["Risk_Score"] >= 40) & (df["Risk_Score"] < 70)]
+# Automated Origination Decision & Counter-Offer
+st.subheader("3️⃣ Automated Origination Decision")
+if cibil_score < 650:
+    st.error(f"*AUTO-DECLINE (Bureau Policy):* CIBIL score ({cibil_score}) is below minimum origination threshold of 650.")
+elif actual_foir <= (max_foir_cap * 100):
+    st.success(f"*INSTANT PRE-SANCTION APPROVED:* {applicant_name} qualifies for ₹{requested_amount:,.0f} at {annual_roi}% p.a. for {tenure_months} months (FOIR {actual_foir:.1f}% ≤ {max_foir_cap*100:.0f}% limit).")
+elif max_eligible_loan >= 25000:
+    st.warning(f"*COUNTER-OFFER GENERATED (FOIR Exceeded):* Requested ₹{requested_amount:,.0f} pushes FOIR to {actual_foir:.1f}%. System recommends counter-offer of *₹{max_eligible_loan:,.0f}* (EMI: ₹{available_emi_capacity:,.0f}/mo) to stay within the {max_foir_cap*100:.0f}% FOIR cap.")
+else:
+    st.error("*DECLINE (Insufficient Repayment Capacity):* Existing EMIs already consume available FOIR capacity.")
 
-    k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Total Overdue Exposure", f"₹{total_at_risk:,.0f}")
-    k2.metric("🔴 High Risk Accounts", f"{len(high_risk_df)} ({len(high_risk_df)/len(df)*100:.0f}%)")
-    k3.metric("🟡 Medium Risk Accounts", f"{len(med_risk_df)}")
-    k4.metric("High-Risk Value at Stake", f"₹{high_risk_df['EMI_Amount'].sum():,.0f}")
+# Amortization Schedule Preview (First 12 Months)
+st.subheader("📅 Repayment & Amortization Schedule (First 12 Months)")
+active_principal = requested_amount if actual_foir <= (max_foir_cap * 100) else max_eligible_loan
+active_emi = calculate_emi(active_principal, annual_roi, tenure_months)
 
-    # Visual Exposure Chart by Risk Bucket
-    st.subheader("📈 Overdue Exposure by Risk Bucket (₹)")
-    chart_data = df.groupby("Priority_Bucket")["EMI_Amount"].sum()
-    st.bar_chart(chart_data)
-
-    # Filter & Action Queue
-    st.subheader("🎯 Prioritized Collection Action Queue")
-    bucket_filter = st.selectbox(
-        "Filter by Priority Bucket:",
-        ["All Accounts", "🔴 High Risk (Field / Legal)", "🟡 Medium Risk (Tele-Calling)", "🟢 Low Risk (Digital Nudge)"]
-    )
-
-    filtered_df = df if bucket_filter == "All Accounts" else df[df["Priority_Bucket"] == bucket_filter]
-    st.dataframe(filtered_df, use_container_width=True, hide_index=True)
-
-    # Bilingual Collection Message Generator
-    st.subheader("💬 Bilingual Borrower Outreach Generator (English & Hindi)")
-    col_b1, col_b2 = st.columns([2, 1])
-    with col_b1:
-        selected_borrower = st.selectbox("Select Borrower:", filtered_df["Borrower_Name"].tolist())
-    with col_b2:
-        lang = st.radio("Message Language:", ["English", "Hindi (हिंदी)"], horizontal=True)
-
-    b_row = filtered_df[filtered_df["Borrower_Name"] == selected_borrower].iloc[0]
-
-    if lang == "English":
-        if b_row["Risk_Score"] >= 70:
-            msg = f"URGENT NOTICE ({b_row['Loan_ID']}): Dear {b_row['Borrower_Name']}, your {b_row['Product_Type']} EMI of ₹{b_row['EMI_Amount']:,.0f} is overdue by {b_row['DPD']} days with NACH return flags. Pay immediately via UPI to avoid field visit and CIBIL impact."
-        elif b_row["Risk_Score"] >= 40:
-            msg = f"Payment Reminder ({b_row['Loan_ID']}): Hi {b_row['Borrower_Name']}, your EMI of ₹{b_row['EMI_Amount']:,.0f} is {b_row['DPD']} days past due. Clear today via our instant UPI link to avoid late charges."
-        else:
-            msg = f"Friendly Reminder ({b_row['Loan_ID']}): Hi {b_row['Borrower_Name']}, your {b_row['Product_Type']} EMI of ₹{b_row['EMI_Amount']:,.0f} is due ({b_row['DPD']} DPD). Pay seamlessly using UPI."
-    else:
-        if b_row["Risk_Score"] >= 70:
-            msg = f"जरूरी सूचना ({b_row['Loan_ID']}): प्रिय {b_row['Borrower_Name']}, आपकी {b_row['Product_Type']} की ₹{b_row['EMI_Amount']:,.0f} की EMI {b_row['DPD']} दिनों से बकाया है और NACH बाउंस दर्ज हुआ है। फील्ड विजिट और CIBIL स्कोर पर असर से बचने के लिए तुरंत UPI से भुगतान करें।"
-        elif b_row["Risk_Score"] >= 40:
-            msg = f"भुगतान अनुस्मारक ({b_row['Loan_ID']}): नमस्ते {b_row['Borrower_Name']}, आपकी ₹{b_row['EMI_Amount']:,.0f} की EMI {b_row['DPD']} दिनों से बकाया है। लेट फीस से बचने के लिए आज ही UPI लिंक द्वारा भुगतान करें।"
-        else:
-            msg = f"अनुस्मारक ({b_row['Loan_ID']}): नमस्ते {b_row['Borrower_Name']}, आपकी {b_row['Product_Type']} की ₹{b_row['EMI_Amount']:,.0f} की EMI देय है ({b_row['DPD']} DPD)। कृपया UPI द्वारा समय पर भुगतान करें।"
-
-    st.code(msg, language=None)
-    st.download_button("📥 Export Prioritized Call List (CSV)", filtered_df.to_csv(index=False), "prioritized_collection_queue.csv", "text/csv")
+if active_principal > 0:
+    schedule = []
+    balance = active_principal
+    monthly_rate = (annual_roi / 12) / 100
+    for month in range(1, min(tenure_months + 1, 13)):
+        interest_part = balance * monthly_rate
+        principal_part = active_emi - interest_part
+        balance = max(balance - principal_part, 0)
+        schedule.append({
+            "Month": f"Month {month}",
+            "Opening Balance (₹)": round(balance + principal_part, 2),
+            "EMI (₹)": round(active_emi, 2),
+            "Principal Component (₹)": round(principal_part, 2),
+            "Interest Component (₹)": round(interest_part, 2),
+            "Closing Balance (₹)": round(balance, 2)
+        })
+    st.dataframe(pd.DataFrame(schedule), use_container_width=True, hide_index=True)
